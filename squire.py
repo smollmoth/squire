@@ -7,7 +7,7 @@ Uses mem0 for persistent memory + Claude claude-opus-4-6 as the brain.
 import os
 import sys
 from dotenv import load_dotenv
-from mem0 import Memory
+from mem0 import MemoryClient
 import anthropic
 from rich.console import Console
 from rich.panel import Panel
@@ -36,25 +36,9 @@ When memories are provided to you:
 Always address the master directly. Be proactive: if you notice something important from memory that's relevant, bring it up."""
 
 
-def get_memory_client() -> Memory:
-    """Initialize mem0 Memory client."""
-    config = {
-        "llm": {
-            "provider": "anthropic",
-            "config": {
-                "model": "claude-opus-4-6",
-                "api_key": os.getenv("ANTHROPIC_API_KEY"),
-            },
-        },
-        "embedder": {
-            "provider": "anthropic",
-            "config": {
-                "model": "claude-opus-4-6",
-                "api_key": os.getenv("ANTHROPIC_API_KEY"),
-            },
-        },
-    }
-    return Memory.from_config(config)
+def get_memory_client() -> MemoryClient:
+    """Initialize mem0 cloud MemoryClient."""
+    return MemoryClient(api_key=os.getenv("MEM0_API_KEY"))
 
 
 def get_anthropic_client() -> anthropic.Anthropic:
@@ -74,7 +58,7 @@ def format_memories(memories: list) -> str:
 
 def chat(
     client: anthropic.Anthropic,
-    memory: Memory,
+    memory: MemoryClient,
     user_id: str,
     conversation_history: list,
     user_message: str,
@@ -83,7 +67,9 @@ def chat(
 
     # Search for relevant memories
     relevant_memories = memory.search(user_message, user_id=user_id, limit=10)
-    memory_context = format_memories(relevant_memories.get("results", []))
+    # MemoryClient returns a list directly; local Memory returns {"results": [...]}
+    results = relevant_memories if isinstance(relevant_memories, list) else relevant_memories.get("results", [])
+    memory_context = format_memories(results)
 
     # Build messages with memory context injected
     messages = list(conversation_history)
@@ -126,7 +112,7 @@ def chat(
 def show_memories(memory: Memory, user_id: str) -> None:
     """Display all stored memories."""
     all_memories = memory.get_all(user_id=user_id)
-    results = all_memories.get("results", [])
+    results = all_memories if isinstance(all_memories, list) else all_memories.get("results", [])
     if not results:
         console.print("[yellow]No memories stored yet.[/yellow]")
         return
@@ -149,6 +135,14 @@ def main():
         console.print(
             "[bold red]Error:[/bold red] ANTHROPIC_API_KEY not set. "
             "Create a .env file with your key (see .env.example)."
+        )
+        sys.exit(1)
+
+    mem0_key = os.getenv("MEM0_API_KEY")
+    if not mem0_key:
+        console.print(
+            "[bold red]Error:[/bold red] MEM0_API_KEY not set. "
+            "Add your mem0 API key to .env (see .env.example)."
         )
         sys.exit(1)
 
