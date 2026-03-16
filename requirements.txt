@@ -2,3 +2,4 @@ anthropic>=0.40.0
 mem0ai>=0.1.0
 python-dotenv>=1.0.0
 rich>=13.0.0
+streamlit>=1.40.0
