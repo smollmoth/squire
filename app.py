@@ -8,12 +8,7 @@ import streamlit as st
 from mem0 import MemoryClient
 import anthropic
 
-# ── Page config ────────────────────────────────────────────────────────────────
-st.set_page_config(
-    page_title="Squire ⚔",
-    page_icon="⚔",
-    layout="centered",
-)
+st.set_page_config(page_title="Squire ⚔", page_icon="⚔", layout="centered")
 
 SYSTEM_PROMPT = """You are Squire, a loyal and knowledgeable personal assistant dedicated to helping your master with their creative projects — especially their book.
 
@@ -32,32 +27,37 @@ When memories are provided to you:
 Always address the master directly. Be proactive: if you notice something important from memory that's relevant, bring it up."""
 
 
-# ── Secrets — works on Streamlit Cloud and local .streamlit/secrets.toml ───────
 def get_secret(key: str) -> str:
-    """Read from st.secrets first, fall back to env vars for local dev."""
+    """Read from st.secrets (Streamlit Cloud) or env vars (local dev)."""
     try:
-        return st.secrets[key]
-    except (KeyError, FileNotFoundError):
-        value = os.getenv(key, "")
-        return value
+        val = st.secrets.get(key, "")
+        return val or ""
+    except Exception:
+        return os.getenv(key, "")
 
 
-# ── Cached clients (one instance per session) ──────────────────────────────────
-@st.cache_resource
-def get_clients():
+# ── Init clients once per session ──────────────────────────────────────────────
+if "clients_ready" not in st.session_state:
+    st.session_state.clients_ready = False
+    st.session_state.init_error = ""
+
+if not st.session_state.clients_ready:
     anthropic_key = get_secret("ANTHROPIC_API_KEY")
     mem0_key = get_secret("MEM0_API_KEY")
-    if not anthropic_key or not mem0_key:
-        return None, None
-    return (
-        anthropic.Anthropic(api_key=anthropic_key),
-        MemoryClient(api_key=mem0_key),
-    )
+    missing = [k for k, v in [("ANTHROPIC_API_KEY", anthropic_key), ("MEM0_API_KEY", mem0_key)] if not v]
+    if missing:
+        st.session_state.init_error = f"Missing keys: {', '.join(missing)}"
+    else:
+        try:
+            st.session_state.claude = anthropic.Anthropic(api_key=anthropic_key)
+            st.session_state.memory = MemoryClient(api_key=mem0_key)
+            st.session_state.clients_ready = True
+            st.session_state.init_error = ""
+        except Exception as e:
+            st.session_state.init_error = str(e)
 
-
-# ── Session state defaults ──────────────────────────────────────────────────────
 if "messages" not in st.session_state:
-    st.session_state.messages = []  # [{role, content}]
+    st.session_state.messages = []
 
 if "user_id" not in st.session_state:
     st.session_state.user_id = get_secret("SQUIRE_USER_ID") or "master"
@@ -75,11 +75,9 @@ with st.sidebar:
 
     st.divider()
 
-    # Show all memories
     if st.button("📚 Show all memories", use_container_width=True):
         st.session_state.show_memories = True
 
-    # Clear chat history
     if st.button("🗑 Clear chat history", use_container_width=True):
         st.session_state.messages = []
         st.rerun()
@@ -88,7 +86,24 @@ with st.sidebar:
     st.caption("Memories persist across sessions via mem0 cloud.")
 
 
-# ── Helpers ─────────────────────────────────────────────────────────────────────
+# ── Main ─────────────────────────────────────────────────────────────────────────
+st.title("⚔ Squire")
+st.caption("Remembers everything about your book — characters, plot, world, ideas.")
+
+# Show error and stop if keys are missing or init failed
+if not st.session_state.clients_ready:
+    st.error(f"⚠ Could not initialise: {st.session_state.init_error}")
+    st.markdown("Add your API keys to **Streamlit secrets** (cloud) or `.streamlit/secrets.toml` (local):")
+    st.code(
+        'ANTHROPIC_API_KEY = "sk-ant-..."\nMEM0_API_KEY = "m0-..."',
+        language="toml",
+    )
+    st.stop()
+
+claude_client: anthropic.Anthropic = st.session_state.claude
+memory_client: MemoryClient = st.session_state.memory
+
+
 def format_memories(memories: list) -> str:
     if not memories:
         return ""
@@ -99,9 +114,8 @@ def format_memories(memories: list) -> str:
     return "\n".join(lines)
 
 
-def stream_response(claude: anthropic.Anthropic, messages: list):
-    """Yield text chunks from Claude streaming."""
-    with claude.messages.stream(
+def stream_response(messages: list):
+    with claude_client.messages.stream(
         model="claude-opus-4-6",
         max_tokens=2048,
         system=SYSTEM_PROMPT,
@@ -111,37 +125,22 @@ def stream_response(claude: anthropic.Anthropic, messages: list):
             yield text
 
 
-# ── Main UI ──────────────────────────────────────────────────────────────────────
-st.title("⚔ Squire")
-st.caption("Remembers everything about your book — characters, plot, world, ideas.")
-
-# Check secrets
-claude_client, memory_client = get_clients()
-if not claude_client or not memory_client:
-    st.error(
-        "API keys not configured. "
-        "Add `ANTHROPIC_API_KEY` and `MEM0_API_KEY` to your Streamlit secrets "
-        "or a local `.streamlit/secrets.toml` file."
-    )
-    st.code(
-        "[secrets]\nANTHROPIC_API_KEY = 'sk-ant-...'\nMEM0_API_KEY = 'm0-...'",
-        language="toml",
-    )
-    st.stop()
-
-# Show memories panel if requested
+# Show memories panel
 if st.session_state.get("show_memories"):
     st.session_state.show_memories = False
     with st.spinner("Fetching memories..."):
-        all_mems = memory_client.get_all(user_id=st.session_state.user_id)
-        results = all_mems if isinstance(all_mems, list) else all_mems.get("results", [])
-    if results:
-        with st.expander(f"📚 All memories ({len(results)})", expanded=True):
-            for i, mem in enumerate(results, 1):
-                text = mem.get("memory", mem.get("text", str(mem)))
-                st.markdown(f"{i}. {text}")
-    else:
-        st.info("No memories stored yet — start chatting!")
+        try:
+            all_mems = memory_client.get_all(user_id=st.session_state.user_id)
+            results = all_mems if isinstance(all_mems, list) else all_mems.get("results", [])
+            if results:
+                with st.expander(f"📚 All memories ({len(results)})", expanded=True):
+                    for i, mem in enumerate(results, 1):
+                        text = mem.get("memory", mem.get("text", str(mem)))
+                        st.markdown(f"{i}. {text}")
+            else:
+                st.info("No memories stored yet — start chatting!")
+        except Exception as e:
+            st.error(f"Could not fetch memories: {e}")
 
 # Render chat history
 for msg in st.session_state.messages:
@@ -150,40 +149,45 @@ for msg in st.session_state.messages:
 
 # Chat input
 if prompt := st.chat_input("Tell your squire something about your book..."):
-    # Show user message
     with st.chat_message("user", avatar="🧑"):
         st.markdown(prompt)
 
-    # Retrieve relevant memories
+    # Fetch relevant memories
     with st.spinner("Recalling memories..."):
-        relevant = memory_client.search(
-            prompt, user_id=st.session_state.user_id, limit=10
-        )
-        results = relevant if isinstance(relevant, list) else relevant.get("results", [])
-        memory_context = format_memories(results)
+        try:
+            relevant = memory_client.search(prompt, user_id=st.session_state.user_id, limit=10)
+            results = relevant if isinstance(relevant, list) else relevant.get("results", [])
+            memory_context = format_memories(results)
+        except Exception:
+            memory_context = ""
 
-    # Build messages for Claude
+    # Build message list for Claude
     history = list(st.session_state.messages)
     augmented = f"{memory_context}\n\n---\n\nMaster says: {prompt}" if memory_context else prompt
     history.append({"role": "user", "content": augmented})
 
-    # Stream Claude response
+    # Stream response
     with st.chat_message("assistant", avatar="⚔"):
-        response_text = st.write_stream(stream_response(claude_client, history))
+        try:
+            response_text = st.write_stream(stream_response(history))
+        except Exception as e:
+            st.error(f"Error from Claude: {e}")
+            st.stop()
 
-    # Persist to session state (using original prompt, not augmented)
+    # Save to session
     st.session_state.messages.append({"role": "user", "content": prompt})
     st.session_state.messages.append({"role": "assistant", "content": response_text})
-
-    # Store in mem0 (background — don't block UI)
-    memory_client.add(
-        [
-            {"role": "user", "content": prompt},
-            {"role": "assistant", "content": response_text},
-        ],
-        user_id=st.session_state.user_id,
-    )
-
-    # Trim history to last 20 turns
     if len(st.session_state.messages) > 40:
         st.session_state.messages = st.session_state.messages[-40:]
+
+    # Save to mem0
+    try:
+        memory_client.add(
+            [
+                {"role": "user", "content": prompt},
+                {"role": "assistant", "content": response_text},
+            ],
+            user_id=st.session_state.user_id,
+        )
+    except Exception:
+        pass  # memory failure shouldn't break the chat
